@@ -2,7 +2,7 @@ from django.contrib.auth import authenticate, login, logout
 from django.http import HttpRequest, HttpResponse
 from django.middleware.csrf import get_token
 from django.views.decorators.http import require_GET
-from wristband.django_auth import LogoutConfig, RedirectRequiredCallbackResult, session_from_callback
+from wristband.django_auth import LoginConfig, LogoutConfig, RedirectRequiredCallbackResult, session_from_callback
 
 from ..wristband import wristband_auth
 
@@ -10,7 +10,9 @@ from ..wristband import wristband_auth
 @require_GET
 def login_endpoint(request: HttpRequest) -> HttpResponse:
     """Construct the authorize request URL and redirect to the Wristband Authorize Endpoint."""
-    return wristband_auth.login(request)  # __WRISTBAND__
+    # After Tenant Discovery, Wristband sends the return URL back in the `state` query param, if set.
+    return_url = request.GET.get("state")
+    return wristband_auth.login(request, LoginConfig(return_url=return_url))  # __WRISTBAND__
 
 
 @require_GET
@@ -19,11 +21,12 @@ def callback_endpoint(request: HttpRequest) -> HttpResponse:
     Wristband SDK will fetch token and user data after the user authenticates, store them
     into a new session, and then this view will redirect into the application.
     """
-    callback_result = wristband_auth.callback(request)  # __WRISTBAND__
+    # Redirect to the validated return URL, if present; otherwise default to Home page.
+    callback_result = wristband_auth.callback(request, lambda req, data: data.return_url or "/")  # __WRISTBAND__
 
     # Some edges require an immediate redirect to restart the login flow
     if isinstance(callback_result, RedirectRequiredCallbackResult):
-        return wristband_auth.create_callback_response(request, callback_result.redirect_url)
+        return callback_result.response
 
     # Store session data for authenticated user
     callback_data = callback_result.callback_data
@@ -40,9 +43,7 @@ def callback_endpoint(request: HttpRequest) -> HttpResponse:
     # This creates the csrftoken cookie and stores the token in the session.
     get_token(request)
 
-    # Redirect to return URL, if present; otherwise default to Home page.
-    post_callback_url = callback_data.return_url or "/"
-    return wristband_auth.create_callback_response(request, post_callback_url)
+    return callback_result.response
 
 
 @require_GET
